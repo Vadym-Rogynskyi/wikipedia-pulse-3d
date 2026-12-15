@@ -785,7 +785,7 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
       .x-ticker { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
       .x-ticker li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06); animation: x-in 0.4s var(--ease-out); }
       .x-ticker li:last-child { border-bottom: 0; }
-      .x-ticker a { color: #e8ecf5; font: var(--type-small); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: var(--tap); line-height: var(--tap); display: block; }
+      .x-ticker a { color: #e8ecf5; font: var(--type-small); text-decoration: none; overflow-wrap: anywhere; min-width: 0; min-height: var(--tap); display: flex; align-items: center; }
       .x-ticker a:hover { text-decoration: underline; }
       .x-ticker small { font: var(--type-caption); color: #8f98ae; grid-column: 1; }
       .x-ticker .x-d { grid-row: 1 / span 2; grid-column: 2; align-self: center; font: var(--type-small); font-variant-numeric: tabular-nums; }
@@ -845,6 +845,31 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
         <p>Data is Wikimedia's public EventStreams feed of recent changes across all Wikimedia projects. Only edits and new pages are counted.</p>
         <p>Designed &amp; built by Vadym Rogynskyi · Live data: Wikimedia EventStreams</p>
       </footer>
+    </div>
+    <style>
+      body { padding-bottom: 96px; }
+      .x-rw { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; width: min(var(--page-max), calc(100% - 2 * var(--gutter))); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-radius: var(--r-l); border: 1px solid var(--stroke-secondary); background: var(--mat-regular); backdrop-filter: var(--hark-blur); -webkit-backdrop-filter: var(--hark-blur); box-shadow: var(--hark-shadow); font: var(--type-small); color: var(--text-primary); }
+      .x-rw button { min-height: var(--tap); min-width: var(--tap); padding: 0 12px; border-radius: var(--r-pill); border: 1px solid var(--stroke-primary); background: transparent; color: inherit; font: var(--type-label); cursor: pointer; }
+      .x-rw button[aria-pressed="true"] { background: var(--fill-primary); color: var(--text-primary-on); border-color: var(--fill-primary); }
+      .x-rw .x-rw-speed { display: flex; gap: 4px; }
+      .x-rw input[type="range"] { flex: 1 1 200px; min-height: var(--tap); accent-color: var(--fill-primary); }
+      .x-rw-badge { font: var(--type-tag); padding: 4px 10px; border-radius: var(--r-pill); background: transparent; color: var(--text-primary); border: 1px solid var(--stroke-primary); letter-spacing: 0.04em; display: inline-flex; align-items: center; gap: 6px; }
+      .x-rw-badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--fill-system-green); }
+      .x-rw-badge[data-m="replay"]::before { background: var(--fill-system-orange); }
+      .x-rw-read { display: flex; gap: 10px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+      .x-rw-read b { color: var(--text-primary); font-weight: var(--weight-medium); }
+    </style>
+    <div class="x-rw" role="region" aria-label="Time rewind">
+      <span class="x-rw-badge" id="rwBadge" data-m="live">LIVE</span>
+      <button type="button" id="rwPlay" aria-label="Pause">❚❚</button>
+      <div class="x-rw-speed" role="group" aria-label="Replay speed">
+        <button type="button" data-sp="1" aria-pressed="true">1x</button>
+        <button type="button" data-sp="5" aria-pressed="false">5x</button>
+        <button type="button" data-sp="20" aria-pressed="false">20x</button>
+      </div>
+      <input type="range" id="rwScrub" min="0" max="1000" value="1000" aria-label="Scrub the last 15 minutes" />
+      <span class="x-rw-read"><span><b id="rwTime">--:--:--</b></span><span><b id="rwRate">0</b> edits/min</span></span>
+      <button type="button" id="rwLive" aria-pressed="true">LIVE</button>
     </div>
     <script>
 /* Page behaviors for Hark's component library: the nav, the theme toggle, tables and images. style-gates: data */
@@ -1125,7 +1150,7 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
             requestAnimationFrame(frame);
           }
           frame();
-          return { spawn: spawn };
+          return { spawn: spawn, galaxy: galaxy, clear: function () { parts.forEach(function (p) { p.live = false; p.hit = false; }); } };
         }
         try { viz = initViz(); } catch (e) { viz = null; noGL("The 3D view hit an error and is off (" + e.message + "). The live panels still update."); }
 
@@ -1223,6 +1248,117 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
           };
         }
         connect();
+
+        // ---------- 4D time rewind ----------
+        var WIN = 15 * 60000, CAP = 20000, BK = 10000, buf = [];
+        var rw = { mode: "live", playing: true, speed: 1, head: Date.now(), cur: 0 };
+        var liveHandle = handle;
+        handle = function (d) {
+          if (d && (d.type === "edit" || d.type === "new")) {
+            var oL = (d.length && d.length.old) || 0, nL = (d.length && d.length.new) || 0;
+            buf.push({ t: Date.now(), k: wikiKey(d.server_name, d.wiki), w: d.server_name || d.wiki || "unknown", bot: !!d.bot, n: d.type === "new", d: nL - oL, title: d.title });
+            if (buf.length > CAP + 500) trim();
+          }
+          if (rw.mode === "replay") { var v = viz; viz = null; try { liveHandle(d); } finally { viz = v; } }
+          else liveHandle(d);
+        };
+        function trim() {
+          var cut = 0, lim = Date.now() - WIN;
+          while (cut < buf.length && buf[cut].t < lim) cut++;
+          if (buf.length - cut > CAP) cut = buf.length - CAP;
+          if (cut) { buf.splice(0, cut); rw.cur = Math.max(0, rw.cur - cut); }
+        }
+        function after(t) { var lo = 0, hi = buf.length; while (lo < hi) { var m = (lo + hi) >> 1; if (buf[m].t <= t) lo = m + 1; else hi = m; } return lo; }
+        function winStart() { return Math.max(buf.length ? buf[0].t : Date.now(), Date.now() - WIN); }
+        function spawnRec(r) {
+          if (!viz) return;
+          var col = r.n ? COLORS.neu : r.bot ? COLORS.bot : COLORS.human;
+          viz.spawn(r.k, col, 2.2 + Math.min(10, Math.log10(Math.abs(r.d) + 1) * 2.6));
+        }
+        var playBtn = $("rwPlay"), scrub = $("rwScrub"), badge = $("rwBadge"), liveBtn = $("rwLive");
+        function setPlayUI() { playBtn.textContent = rw.playing ? "❚❚" : "▶"; playBtn.setAttribute("aria-label", rw.playing ? "Pause" : "Play"); }
+        function enterReplay(t) {
+          rw.mode = "replay"; rw.head = Math.min(Date.now(), Math.max(winStart(), t)); rw.cur = after(rw.head);
+          if (viz) viz.clear();
+          badge.dataset.m = "replay"; badge.textContent = "REPLAY"; liveBtn.setAttribute("aria-pressed", "false");
+        }
+        function goLive() {
+          rw.mode = "live"; rw.playing = true; rw.head = Date.now();
+          badge.dataset.m = "live"; badge.textContent = "LIVE"; liveBtn.setAttribute("aria-pressed", "true"); setPlayUI();
+        }
+        playBtn.addEventListener("click", function () {
+          if (rw.mode === "live") { enterReplay(Date.now()); rw.playing = false; }
+          else rw.playing = !rw.playing;
+          setPlayUI();
+        });
+        document.querySelectorAll(".x-rw-speed button").forEach(function (b) {
+          b.addEventListener("click", function () {
+            rw.speed = +b.dataset.sp;
+            document.querySelectorAll(".x-rw-speed button").forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
+          });
+        });
+        scrub.addEventListener("input", function () {
+          var s = winStart(), now = Date.now();
+          enterReplay(s + (now - s) * (scrub.value / 1000));
+        });
+        liveBtn.addEventListener("click", goLive);
+
+        // helix: edits per 10 s, one turn per 5 min, 3 turns over the 15-minute window
+        var helix = null;
+        if (viz && window.THREE) {
+          helix = new THREE.Group(); viz.galaxy.add(helix);
+          var hMat = new THREE.MeshBasicMaterial({ color: 0x5fe3ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+          var gMat = new THREE.MeshBasicMaterial({ color: 0x2aa8ff, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false });
+          var tube = null, glow = null;
+          var marker = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+          var halo = new THREE.Mesh(new THREE.SphereGeometry(3.6, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false }));
+          marker.add(halo); helix.add(marker);
+          var NB = WIN / BK, HR = 54, HY = 60, PER_TURN = 30;
+          var helixPt = function (i, rate, maxR) {
+            var a = (i / PER_TURN) * Math.PI * 2, y = (i / NB - 0.5) * HY + (maxR ? (rate / maxR) * 9 : 0);
+            return new THREE.Vector3(Math.cos(a) * HR, y, Math.sin(a) * HR);
+          };
+          var rates = [], maxRate = 1, endT = Date.now();
+          var buildHelix = function () {
+            endT = Date.now(); var startT = endT - WIN; rates = new Array(NB + 1).fill(0);
+            for (var j = after(startT); j < buf.length; j++) { var b = Math.floor((buf[j].t - startT) / BK); if (b >= 0 && b <= NB) rates[b]++; }
+            maxRate = Math.max(1, Math.max.apply(null, rates));
+            var pts = rates.map(function (r, i) { return helixPt(i, r, maxRate); });
+            var curve = new THREE.CatmullRomCurve3(pts);
+            if (tube) { helix.remove(tube); tube.geometry.dispose(); helix.remove(glow); glow.geometry.dispose(); }
+            tube = new THREE.Mesh(new THREE.TubeGeometry(curve, NB * 4, 0.45, 6, false), hMat);
+            glow = new THREE.Mesh(new THREE.TubeGeometry(curve, NB * 4, 1.4, 6, false), gMat);
+            helix.add(glow); helix.add(tube);
+          };
+          buildHelix(); setInterval(buildHelix, 2000);
+          helix.userData.place = function (t) {
+            var f = (t - (endT - WIN)) / BK, i = Math.max(0, Math.min(NB, Math.floor(f)));
+            var p = helixPt(Math.max(0, Math.min(NB, f)), rates[i] || 0, maxRate); marker.position.copy(p);
+            halo.scale.setScalar(1 + 0.25 * Math.sin(performance.now() / 180));
+          };
+        }
+
+        var rwLast = performance.now(), rwUI = 0;
+        function rwTick(now) {
+          var dt = Math.min(now - rwLast, 250); rwLast = now;
+          if (rw.mode === "live") rw.head = Date.now();
+          else if (rw.playing) {
+            rw.head += dt * rw.speed;
+            var n = 0;
+            while (rw.cur < buf.length && buf[rw.cur].t <= rw.head) { if (n++ < 40) spawnRec(buf[rw.cur]); rw.cur++; }
+            if (rw.head >= Date.now() - 250) goLive();
+          }
+          if (helix) helix.userData.place(rw.head);
+          if (now - rwUI > 200) {
+            rwUI = now; trim();
+            var s = winStart(), span = Date.now() - s;
+            if (!scrub.matches(":active") || rw.mode === "live") scrub.value = span > 0 ? Math.round(((rw.head - s) / span) * 1000) : 1000;
+            $("rwTime").textContent = new Date(rw.head).toLocaleTimeString("en-GB");
+            $("rwRate").textContent = fmt(after(rw.head) - after(rw.head - 60000));
+          }
+          requestAnimationFrame(rwTick);
+        }
+        requestAnimationFrame(rwTick);
       })();
     </script>
   </body>
